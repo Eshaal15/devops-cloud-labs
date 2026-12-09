@@ -1,37 +1,53 @@
 # Lab 16: Integrating Kubernetes with CI/CD Pipelines
 
-Part of my Kubernetes and Cloud Native Associate (KCNA) practice labs in the Al Razzaq program at Al Nafi.
+Hands-on lab from the DevOps and Cloud Labs (Kubernetes orchestration, KCNA track) at Al Nafi.
 
-**Status: in progress.** Tasks 1 to 4 are done. Tasks 5 to 8 (GitHub repository and secrets, running the pipeline, rollback, multi-environment) are still to do.
+**Status: work in progress.** Manual build, deploy and rollback are done. The GitHub Actions run and the multi-environment step are not yet verified (see below).
 
-## Goal
-Build a pipeline that tests, builds, pushes and deploys a containerised app to Kubernetes, with a rollback path:
-- A small Node.js app with a Dockerfile and Kubernetes manifests
-- A GitHub Actions workflow (test, build and push, deploy) and a manual rollback workflow
-- A local Minikube cluster to test the manifests first
+## Scenario
+Build a CI/CD setup for a small Node.js app: containerise it, deploy it to a local Minikube cluster, define a GitHub Actions pipeline (test, build and push, deploy) plus a rollback workflow, and practise rolling back a bad release.
 
-## Environment
-Al Nafi cloud lab machine (Ubuntu) with Docker, kubectl and a single-node Minikube cluster. Minikube here uses the **containerd** runtime.
+## What I did
+1. **App and image:** Express app with `/` and `/health`, a Dockerfile (node:18-alpine, non-root user), and Kubernetes manifests (3-replica Deployment with liveness and readiness probes, LoadBalancer Service).
+2. **Workflows:** `ci-cd.yaml` (test, build and push to Docker Hub, deploy with kubectl) and `rollback.yaml` (manual `workflow_dispatch` that runs `kubectl rollout undo`).
+3. **Local cluster:** started Minikube (docker driver, ingress and metrics-server addons) and built the image for it.
+4. **Manual deploy:** deployed with `kubectl apply`, reached the service through `minikube service --url`.
+5. **Rollback:** pushed a deliberately broken app version and rolled back with `kubectl rollout undo`.
+6. **Environments:** kustomize overlays for staging (1 replica) and production (5 replicas).
 
-## What I have done
-- **Task 1:** wrote the app (`/` and `/health` endpoints), the Dockerfile, a 3-replica Deployment with liveness and readiness probes, and a LoadBalancer Service.
-- **Task 2:** wrote `ci-cd.yaml` (test, build-and-push, deploy) and `rollback.yaml` (manual workflow with an optional revision). They have not run yet.
-- **Task 3:** started Minikube and enabled the ingress and metrics-server addons.
-- **Task 4:** built the image, tested it locally with `curl`, and deployed it. The Deployment reached 3/3 ready, and the service URL returned `{"message":"Hello from Kubernetes CI/CD Pipeline!","version":"1.0.0",...}` and `{"status":"healthy"}` on `/health`.
+## Results
+- The container ran locally and `/` and `/health` returned the expected JSON.
+- The deployment reached 3/3 ready pods, and the service answered through the Minikube URL with `{"message":"Hello from Kubernetes CI/CD Pipeline!","version":"1.0.0",...}` and `{"status":"healthy"}`.
+- `kubectl rollout undo` completed and the service kept responding afterwards.
+- Both workflow files and the source are pushed to GitHub.
 
 ## Problems I ran into
-- **CrashLoopBackOff, then a container that exited at once.** `kubectl logs` and `docker logs` showed `Cannot find module '/app/nom'`. `docker inspect` showed the command was `nom start`. The Dockerfile had a typo (`CMD ["nom", "start"]` instead of `npm`). I fixed it, rebuilt, loaded the image into Minikube and ran `kubectl rollout restart`. All three pods became Ready.
-- **`eval $(minikube docker-env)` did not work.** With the containerd runtime it is experimental, and `docker build` failed trying to boot BuildKit (`404 page not found`). I unset `DOCKER_HOST` and `DOCKER_CONTEXT`, then built with `minikube image build` and later with the host Docker followed by `minikube image load`.
-- **Intermittent network failures.** `docker build` failed twice with DNS lookup and timeout errors for `registry-1.docker.io`. `ping` and `curl` to the registry worked, and the build succeeded on a later retry.
-- **Manifest edit mistake.** A `sed` command left a space in the image reference (`cicd-app: v1.0.0`), which I corrected by hand.
-- **Disk space warning.** Minikube reported Docker at 94% of capacity.
+- **Typo in the Dockerfile:** I had `CMD ["nom", "start"]`, so the container exited with `Cannot find module '/app/nom'` and all three pods went into CrashLoopBackOff. Fixing it to `npm`, rebuilding and reloading the image fixed it.
+- **Image not available to the cluster:** after `eval $(minikube docker-env)`, `docker build` failed with buildkit errors because this Minikube uses containerd. I used `minikube image build` and `minikube image load`, and set `imagePullPolicy: Never` so the cluster uses the local image.
+- **Registry DNS and timeouts:** one build failed with `lookup registry-1.docker.io ... server misbehaving`, then a timeout. Ping and `curl` to the registry worked, and the build succeeded when retried, so it looked like a transient network problem. I did not find the root cause.
+- **Low disk warning:** Minikube reported Docker at 94% of capacity on start.
+- **Manifest typo:** one `sed` produced `image: cicd-app: v1.0.0` (with a space). It was corrected before the successful deploy.
+- **Kustomize failed:** `kubectl apply -k` rejected `../../deployment.yaml` because kustomize does not allow resources outside the overlay directory. I restructured into `base/` and overlays (see repo).
 
-## Notes on the pipeline (not yet tested)
-- The workflow uses `npm ci`, which needs a `package-lock.json`. The repo does not have one yet.
-- The deploy job logs in with a kubeconfig from a secret. My Minikube kubeconfig points to local file paths and a private IP (`192.168.49.2`), so a GitHub-hosted runner cannot reach this cluster. I will need to see how this behaves when the pipeline runs.
+## Not verified / limitations
+- **GitHub Actions run:** I did not capture a pipeline run. The deploy job needs a `KUBECONFIG` secret, but my Minikube API server is at a private address (192.168.49.2), which GitHub-hosted runners cannot reach. The workflow therefore cannot deploy to this cluster as written. The build and push job also needs `DOCKER_USERNAME` and `DOCKER_PASSWORD` secrets.
+- **The rollback test did not exercise the pipeline.** Because no pipeline deployed the broken version, the cluster never ran it. The cluster only had revisions of the same image, so `kubectl rollout undo` proved the command works but not a real recovery from a bad release.
+- **Version stayed 1.0.0:** after changing the default version to 1.1.0 in `app.js`, the service still reported 1.0.0, because the Deployment sets `APP_VERSION=1.0.0` explicitly and nothing rebuilt or redeployed the image.
+- **Automated rollback via the GitHub workflow** was not run, for the same connectivity reason.
 
-## Still to do
-1. Create the standalone `k8s-cicd-lab` repo (workflows only run at a repo root) and add the secrets.
-2. Run the pipeline, then the failed-deployment and rollback exercises.
-3. Add the staging and production kustomizations.
-4. Update this README with real results.
+## What I learned
+- A crash-looping pod shows its cause in `kubectl logs` and `docker logs`; the "module not found" message pointed straight at the typo.
+- With Minikube, the image must exist inside the cluster's runtime, and `imagePullPolicy: Never` keeps Kubernetes from trying to pull it.
+- A CI/CD pipeline that deploys to a cluster needs a cluster the CI runner can reach; a local Minikube is not reachable from hosted runners without a tunnel or a self-hosted runner.
+- `kubectl rollout undo` only helps if the bad version was actually rolled out.
+- Kustomize overlays should reference a `base` directory rather than files outside their own folder.
+
+## Repo contents
+- `app.js`, `package.json`, `Dockerfile`
+- `k8s-manifests/`: deployment, service, and kustomize base and overlays
+- `.github/workflows/`: `ci-cd.yaml` and `rollback.yaml`
+
+No secrets are included. Pipeline secrets are configured in GitHub, not in the repo.
+
+## Tools
+Kubernetes (Minikube), kubectl, kustomize, Docker, GitHub Actions, Node.js, Bash
