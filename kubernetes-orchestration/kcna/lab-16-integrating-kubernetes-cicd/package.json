@@ -1,0 +1,13 @@
+{
+  "name": "k8s-cicd-app",
+  "version": "1.0.0",
+  "description": "Sample app for Kubernetes CI/CD integration",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "echo \"Running test...\" && exit 0"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
